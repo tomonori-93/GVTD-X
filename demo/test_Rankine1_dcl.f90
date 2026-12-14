@@ -35,7 +35,7 @@ program test_Rankine1
   double precision :: vp(nvp_max), up(nvp_max), vpa(nvp_max), upa(nvp_max)
   double precision, dimension(nrdiv_max) :: rdiv
   character(20) :: form_typec, form_typec2, form_typec3, form_types
-  logical :: col_rev, ropt
+  logical :: col_rev, ropt, dopt
 
 !-- internal
   integer :: i, j, k, cstat
@@ -55,12 +55,13 @@ program test_Rankine1
   double precision, allocatable, dimension(:,:) :: us0, vs0, us0_rht_t, vs0_rht_t
   double precision, allocatable, dimension(:,:) :: div_rht_t, rot_rht_t, div_xyd, rot_xyd
   double precision, allocatable, dimension(:,:) :: zeta0_rt_t, zeta_xyd, dummy_rt_t
+  double precision, allocatable, dimension(:,:) :: zetans_r, zetanc_r
   double precision, allocatable, dimension(:,:,:) :: phin_rt_t, phin_xyd, zetan_rt_t
   double precision, allocatable, dimension(:,:,:) :: VRTn_rt_t, VRRn_rt_t, VDTm_rt_t, VDRm_rt_t
 
   real :: dundef
   real, allocatable, dimension(:) :: draw_xd, draw_yd
-  real, allocatable, dimension(:,:) :: draw_Vt, draw_Vr, draw_Vt_ret, draw_Vr_ret
+  real, allocatable, dimension(:,:) :: draw_Vt, draw_Vr, draw_Vt_ret, draw_Vr_ret, draw_dummy
   real, allocatable, dimension(:,:) :: draw_Vra, draw_Vra_ret, draw_rot, draw_div
   real, allocatable, dimension(:,:) :: draw_dVt, draw_dVr, draw_dVra, draw_zeta
   real, allocatable, dimension(:,:,:) :: draw_phin
@@ -68,7 +69,7 @@ program test_Rankine1
   character(1) :: tmpk
 
   namelist /input /nvp, nup, undef, rvmax, vmax, c1u, c2u, vp, up, vpa, upa,  &
-  &                us, vs, nrot, ndiv, ropt, nrdiv, rdiv, flag_GVTDX
+  &                us, vs, nrot, ndiv, ropt, dopt, nrdiv, rdiv, flag_GVTDX
   namelist /domain /nxd, nyd, nr_d, nr_t, nt_d, nt_t,  &
   &                 xdmin, xdmax, ydmin, ydmax,  &
   &                 r_dmin, r_dmax, t_dmin, t_dmax,  &
@@ -139,6 +140,8 @@ program test_Rankine1
   allocate(phin_rt_t(nrot,nr_t,nt_t),stat=cstat)  ! phin on R-T coordinate
   allocate(zeta0_rt_t(nr_t,nt_t),stat=cstat)  ! zeta0 on R-T coordinate
   allocate(dummy_rt_t(nr_t,nt_t),stat=cstat)  ! dummy array
+  allocate(zetans_r(nrot,nr_t),stat=cstat)  ! sine zetan on R coordinate
+  allocate(zetanc_r(nrot,nr_t),stat=cstat)  ! cosine zetan on R coordinate
   allocate(zetan_rt_t(nrot,nr_t,nt_t),stat=cstat)  ! zetan on R-T coordinate
   allocate(div_xyd(nxd,nyd),stat=cstat)  ! divergence on X-Y coordinate
   allocate(rot_xyd(nxd,nyd),stat=cstat)  ! rotation on X-Y coordinate
@@ -150,6 +153,7 @@ program test_Rankine1
   allocate(draw_yd(nyd),stat=cstat)
   allocate(draw_Vt(nxd,nyd),stat=cstat)
   allocate(draw_Vr(nxd,nyd),stat=cstat)
+  allocate(draw_dummy(nxd,nyd),stat=cstat)
   allocate(draw_Vt_ret(nxd,nyd),stat=cstat)
   allocate(draw_Vr_ret(nxd,nyd),stat=cstat)
   allocate(draw_dVt(nxd,nyd),stat=cstat)
@@ -161,6 +165,8 @@ program test_Rankine1
   allocate(draw_rot(nxd,nyd),stat=cstat)
   allocate(draw_phin(nrot,nxd,nyd),stat=cstat)
   allocate(draw_zeta(nxd,nyd),stat=cstat)
+
+  draw_dummy=0.0
 
   if(cstat/=0)then
      call stdout( "Failed to allocate variables. stop.", "main", -1 )
@@ -208,7 +214,7 @@ program test_Rankine1
 !-- producing vortex profiles at vector points
   call prod_vortex_structure( rh_t, t_ref_t, rvmax, vmax, c1u, c2u,  &
   &                           Vt_rht_t, Ut_rht_t, vp(1:nvp), up(1:nup),  &
-  &                           vpa(1:nvp)*d2r, upa(1:nup)*d2r, ropt=ropt,  &
+  &                           vpa(1:nvp)*d2r, upa(1:nup)*d2r, ropt=ropt, dopt=dopt,  &
   &                           Uxm=Usrn, Vym=Vsrn, flag_disp=.true. )
 
 !-- Environmental wind (Us, Vs) -> Vra(r_t,t_t), Vrn(r_t,t_t)
@@ -263,7 +269,8 @@ write(*,*) "val check", Vra1d
   &                                Vra_rt_t, Vsrn(2), rad_tc,  &
   &                                VTtot_rt_t, VRtot_rt_t, VRT0_rt_t, VDR0_rt_t,  &
   &                                VRTn_rt_t, VRRn_rt_t, VDTm_rt_t, VDRm_rt_t,  &
-  &                                undef, phin=phin_rt_t, zetan=zetan_rt_t )
+  &                                undef=undef, phin=phin_rt_t, zetan=zetan_rt_t,  &
+  &                                zetans_r=zetans_r, zetanc_r=zetanc_r )
   case (2)  ! GVTD
      call Retrieve_velocity_GVTD( nrot, rh_t, t_t, tdr_t, Vra_rt_t,  &
   &                               rad_tc,  &
@@ -373,17 +380,17 @@ write(*,*) "val check", Vra1d
   call color_setting( 1, (/0.0, 1.0/), min_tab=10999,  &
   &                   max_tab=89999, col_min=10999, col_max=89999,  &
   &                   col_tab=14, reverse=col_rev,  &
-  &                   val_spec=(/-1000.0,1000.0/),  &
-  &                   col_spec=(/55999/) )
+  &                   val_spec=(/-100.0,100.0/),  &
+  &                   col_spec=(/999/) )
 
   call Dcl_2D_cont_shade( 'True V',  &
   &       draw_xd(1:nxd), draw_yd(1:nyd),  &
   &       draw_Vt(1:nxd,1:nyd),  &
-  &       draw_Vt(1:nxd,1:nyd),  &
+  &       draw_dummy(1:nxd,1:nyd),  &
   &       (/0.0, 1.0/), (/0.0, 1.0/),  &
   &       (/'X (km)', 'Y (km)'/),  &
   &       (/form_typec, form_types/), viewx_int=(/0.2, 0.8/),  &
-  &       viewy_int=(/0.2, 0.8/), c_num=(/contour_num, shade_num/),  &
+  &       viewy_int=(/0.2, 0.8/), c_num=(/contour_num, 1/),  &
   &       no_tone=.true. )
 
 !  do j=1,lfnum
@@ -448,12 +455,12 @@ write(*,*) "val check", Vra1d
   &                   max_tab=89999, col_min=10999, col_max=89999,  &
   &                   col_tab=14, reverse=col_rev,  &
   &                   val_spec=(/-100.0,100.0/),  &
-  &                   col_spec=(/55999/) )
+  &                   col_spec=(/999/) )
 
   call Dcl_2D_cont_shade( 'True U',  &
   &       draw_xd(1:nxd), draw_yd(1:nyd),  &
   &       draw_Vr(1:nxd,1:nyd),  &
-  &       draw_Vr(1:nxd,1:nyd),  &
+  &       draw_dummy(1:nxd,1:nyd),  &
   &       (/0.0, 1.0/), (/0.0, 1.0/),  &
   &       (/'X (km)', 'Y (km)'/),  &
   &       (/form_typec2, form_types/), (/0.2, 0.8/),  &
@@ -521,13 +528,13 @@ write(*,*) "val check", Vra1d
   call color_setting( 1, (/0.0, 1.0/), min_tab=10999,  &
   &                   max_tab=89999, col_min=10999, col_max=89999,  &
   &                   col_tab=14, reverse=col_rev,  &
-  &                   val_spec=(/-1000.0,1000.0/),  &
-  &                   col_spec=(/55999/) )
+  &                   val_spec=(/-100.0,100.0/),  &
+  &                   col_spec=(/999/) )
 
   call Dcl_2D_cont_shade( 'True velocity along beam',  &
   &       draw_xd(1:nxd), draw_yd(1:nyd),  &
   &       draw_Vra(1:nxd,1:nyd),  &
-  &       draw_Vra(1:nxd,1:nyd),  &
+  &       draw_dummy(1:nxd,1:nyd),  &
   &       (/0.0, 1.0/), (/0.0, 1.0/),  &
   &       (/'X (km)', 'Y (km)'/),  &
   &       (/form_typec3, form_types/), (/0.2, 0.8/),  &

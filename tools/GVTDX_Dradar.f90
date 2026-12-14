@@ -19,6 +19,10 @@ program GVTDX_Dradar
 
   !-- parameters
   integer, parameter :: nrdivmax=1000  !! the maximum number of radial grids for the divergent
+  integer, parameter :: out_fnum(2)=(/100, 101/)
+                        !! unit numbers for output files <br>
+                        !! 1: .srVM file (storm-relative mean wind)
+                        !! 2: GVTDX.ctl file (GrADS control file)
 
   !-- namelist variables
   integer :: nr_org            !! the radial grid number of the original data
@@ -44,16 +48,19 @@ program GVTDX_Dradar
   double precision :: zmin     !! the bottom height where Doppler velocity is defined in the original data (m)
   double precision :: dz       !! the vertical grid spacing where Doppler velocity is defined (m)
   character(1000) :: listname  !! ASCII file name listing file name and other information
+  logical :: out2d_flag        !! Flag for output of 2d (r-z) data
+  logical :: flag_datagap=.false. !! Flag for use of optimal wavenumber from data gap (Lee et al. 2000)
 
   !-- internal variables
-  integer :: i, j, k, id, it, m, stat, nr, ntz, nt, nl, irec, tccol
+  integer :: i, j, k, id, it, m, stat, nr, ntz, nt, nl, irec, tccol, nval
   integer :: nrotmin, ndivmin
   integer :: nr_in, nr_out, ntin_c, ntout_c
   double precision :: usp, vsp, thetad_tc, thetaM, thetaS
-  double precision :: x_tc, y_tc, d2r, r_tmp, RdTc
+  double precision :: x_tc, y_tc, d2r, r2d, r_tmp, RdTc
   double precision :: vdm, vds, dvm
   double precision, parameter :: undef=-999.0d0
   real, allocatable, dimension(:) :: ttime
+  real, allocatable, dimension(:,:) :: rval2d
   real, allocatable, dimension(:,:,:) :: rval, rval_org
   double precision, allocatable, dimension(:) :: umd, vmd
   double precision, allocatable, dimension(:) :: theta_ref_t
@@ -61,40 +68,48 @@ program GVTDX_Dradar
   double precision, allocatable, dimension(:) :: theta_t, r_t, rh_t
   double precision, allocatable, dimension(:,:) :: dval
   double precision, allocatable, dimension(:,:) :: thetad_t
-  double precision, allocatable, dimension(:,:) :: lonr, latr
+  double precision, allocatable, dimension(:,:) :: lonr, latr, lond, latd
   double precision, allocatable, dimension(:,:) :: projVs, projVm
   double precision, allocatable, dimension(:,:,:) :: VTtot, VRtot, VRT0, VDR0
   double precision, allocatable, dimension(:,:,:,:) :: VRTn, VRRn, VDTm, VDRm, phin, zetan
   double precision, allocatable, dimension(:,:,:) :: Vra, Vra_ret
   double precision, allocatable, dimension(:,:,:) :: VRT0_GVTD, VDR0_GVTD, Vn_0
-  double precision, allocatable, dimension(:,:,:,:) :: VRTns, VRTnc, VRRns, VRRnc
   double precision, allocatable, dimension(:,:) :: VTtot_rt_t, VRtot_rt_t, VRT0_rt_t, VDR0_rt_t
   double precision, allocatable, dimension(:,:) :: VRT0_GVTD_rt_t, VDR0_GVTD_rt_t, Vn_0_rt_t
-  double precision, allocatable, dimension(:,:,:) :: VRTns_rt_t, VRTnc_rt_t, VRRns_rt_t, VRRnc_rt_t
+  double precision, allocatable, dimension(:,:,:) :: VRTns_2d, VRTnc_2d, VRRns_2d, VRRnc_2d
   double precision, allocatable, dimension(:,:) :: Vra_rt_t
   double precision, allocatable, dimension(:,:,:) :: VRTn_rt_t, VRRn_rt_t, VDTm_rt_t, VDRm_rt_t
   double precision, allocatable, dimension(:,:,:) :: phin_rt_t, zetan_rt_t
+!-- Variables for amplitude of each component
+!  double precision, allocatable, dimension(:,:) :: VTtot_2d, VRtot_2d, VRT0_2d, VDR0_2d
+!  double precision, allocatable, dimension(:,:) :: VRT0_GVTD_2d, VDR0_GVTD_2d, Vn_0_2d
+  double precision, allocatable, dimension(:,:,:) :: VRTn_2d, VRRn_2d, VDTm_2d, VDRm_2d
+!  double precision, allocatable, dimension(:,:,:) :: phin_2d
+  double precision, allocatable, dimension(:,:,:) :: zetans_2d, zetanc_2d
 
   integer :: nr_out_skp
   integer, allocatable, dimension(:) :: nr_grid_skp
   double precision, allocatable, dimension(:) :: r_skp_t, rh_skp_t
   double precision, allocatable, dimension(:,:) :: thetad_skp_t, Vra_skp_rt_t
 
-  character(200) :: input_fname, output_fname
+  character(200) :: input_fname, output_fname, output2d_fname
 !  character(1), dimension(3) :: dimname, unitname
 !  character(12), dimension(3) :: lname
   character(200), allocatable, dimension(:,:) :: cval
+  character(10000) :: tmpchar
 !  character(50) :: valc, vall, valu
 !  character(50), dimension(2) :: vecc, vecl, vecu
   logical :: stdflag
-  logical, allocatable, dimension(:,:) :: undef_grid
+  logical, allocatable, dimension(:,:) :: undef_grid, undef_grid_2d
 !  logical :: vec_flag, stdflag
 !  type(GT_HISTORY) :: vr_hst, vt_hst, w_hst
 
 !-- read namelist file
-  namelist /iocheck /listname, nr_org, nt_org, nz, rmin, dr, tmin, dt, zmin, dz
+  namelist /iocheck /listname, out2d_flag, nr_org, nt_org, nz,  &
+  &                  rmin, dr, tmin, dt, zmin, dz
   namelist /ret_opt /nrot, ndiv, nrdiv, rdiv_t, undefobs, nthres_undef,  &
-  &                  smooth_r, smooth_t, nnz, skip_min_t, flag_GVTDX
+  &                  smooth_r, smooth_t, nnz, skip_min_t, flag_GVTDX,  &
+  &                  flag_datagap
   namelist /rad_opt /dpoint_x, dpoint_y
   read(5,nml=iocheck)
   read(5,nml=ret_opt)
@@ -110,6 +125,7 @@ program GVTDX_Dradar
   vdm=0.0d0
 
   d2r=pi_dp/180.0d0
+  r2d=180.0d0/pi_dp
 
   stdflag=.true.
 
@@ -137,6 +153,8 @@ program GVTDX_Dradar
   allocate(thetad_t(nr,nt))
   allocate(lonr(nr,nt))
   allocate(latr(nr,nt))
+  allocate(lond(nr,nt))
+  allocate(latd(nr,nt))
   allocate(projVs(nr,nt))
   allocate(projVm(nr,nt))
   allocate(dval(nr_org,nt_org))
@@ -196,10 +214,6 @@ program GVTDX_Dradar
   allocate(zetan(nrotmin:nrot,nr,nt,nnz(1):nnz(2)))
   allocate(VRT0_GVTD(nr,nt,nnz(1):nnz(2)))
   allocate(VDR0_GVTD(nr,nt,nnz(1):nnz(2)))
-  allocate(VRTns(nrotmin:nrot,nr,nt,nnz(1):nnz(2)))
-  allocate(VRTnc(nrotmin:nrot,nr,nt,nnz(1):nnz(2)))
-  allocate(VRRns(nrotmin:nrot,nr,nt,nnz(1):nnz(2)))
-  allocate(VRRnc(nrotmin:nrot,nr,nt,nnz(1):nnz(2)))
   allocate(Vn_0(nr,nt,nnz(1):nnz(2)))
   allocate(Vra(nr,nt,nnz(1):nnz(2)))
   allocate(Vra_ret(nr,nt,nnz(1):nnz(2)))
@@ -216,13 +230,30 @@ program GVTDX_Dradar
   allocate(zetan_rt_t(nrotmin:nrot,nr,nt))
   allocate(VRT0_GVTD_rt_t(nr,nt))
   allocate(VDR0_GVTD_rt_t(nr,nt))
-  allocate(VRTns_rt_t(nrotmin:nrot,nr,nt))
-  allocate(VRTnc_rt_t(nrotmin:nrot,nr,nt))
-  allocate(VRRns_rt_t(nrotmin:nrot,nr,nt))
-  allocate(VRRnc_rt_t(nrotmin:nrot,nr,nt))
+  allocate(VRTns_2d(nrotmin:nrot,nr,nz))
+  allocate(VRTnc_2d(nrotmin:nrot,nr,nz))
+  allocate(VRRns_2d(nrotmin:nrot,nr,nz))
+  allocate(VRRnc_2d(nrotmin:nrot,nr,nz))
   allocate(Vn_0_rt_t(nr,nt))
   allocate(rval(nr,nt,nz))
+  allocate(rval2d(nr,nz))
   allocate(undef_grid(nr,nt))
+
+  allocate(undef_grid_2d(nr,nz))
+!  allocate(VTtot_2d(nr,nz))
+!  allocate(VRtot_2d(nr,nz))
+!  allocate(VRT0_2d(nr,nz))
+!  allocate(VDR0_2d(nr,nz))
+  allocate(VRTn_2d(nrotmin:nrot,nr,nz))
+  allocate(VRRn_2d(nrotmin:nrot,nr,nz))
+  allocate(VDTm_2d(ndivmin:ndiv,nr,nz))
+  allocate(VDRm_2d(ndivmin:ndiv,nr,nz))
+!  allocate(VRT0_GVTD_2d(nr,nz))
+!  allocate(VDR0_GVTD_2d(nr,nz))
+!  allocate(Vn_0_2d(nr,nz))
+!  allocate(phin_2d(nrotmin:nrot,nr,nz))
+  allocate(zetans_2d(nrotmin:nrot,nr,nz))
+  allocate(zetanc_2d(nrotmin:nrot,nr,nz))
 
 !-- Read vortex center, storm motion, and mean wind
 
@@ -238,9 +269,27 @@ program GVTDX_Dradar
   end do
 
 !-- ASCII output for normal component to the direction of the radar to the vortex center of storm-relative mean wind
-  open(unit=100,file=trim(adjustl(listname))//'.srVM',status='unknown')
-  write(100,'(a32)') "'Time'          'Vm-SR'         "
-  write(100,'(a32)') "'s'             'ms-1'          "
+  open(unit=out_fnum(1),file=trim(adjustl(listname))//'.srVM',status='unknown')
+  write(out_fnum(1),'(a32)') "'Time'          'Vm-SR'         "
+  write(out_fnum(1),'(a32)') "'s'             'ms-1'          "
+
+!-- Output GrADS control file for *.GVTDX files
+  open(unit=out_fnum(2),file='GVTDX.ctl',status='unknown')
+  call write_file_text_add( out_fnum(2), "title GVTDX output file (please edit filenames and time)" )
+  call write_file_text_add( out_fnum(2), "undef "//trim(adjustl(r2c_convert(real(undef)))) )
+  call write_file_text_add( out_fnum(2), "options big_endian template" )
+  call write_file_text_add( out_fnum(2), "xdef "//trim(adjustl(i2c_convert(nr)))  &
+  &                         //" LINEAR "//trim(adjustl(r2c_convert(real(rmin))))//" "  &
+  &                         //trim(adjustl(r2c_convert(real(dr)))) )
+  call write_file_text_add( out_fnum(2), "ydef "//trim(adjustl(i2c_convert(nt)))  &
+  &                         //" LINEAR "//trim(adjustl(r2c_convert(real(tmin))))//" "  &
+  &                         //trim(adjustl(r2c_convert(real(dt)))) )
+  call write_file_text_add( out_fnum(2), "zdef "//trim(adjustl(i2c_convert(ntz)))  &
+  &                         //" LINEAR "//trim(adjustl(r2c_convert(real(zmin+dz*real(nnz(1)-1)))))//" "  &
+  &                         //trim(adjustl(r2c_convert(real(dz)))) )
+  call write_file_text_add( out_fnum(2), "tdef "//trim(adjustl(i2c_convert(nl)))  &
+  &                         //" LINEAR 00Z00JAN0000 10mn" )
+  call write_file_text_add( out_fnum(2), "* vars XX (replace XX with the line after 'endvars'" )
 
 !-- Loop for time
 
@@ -267,11 +316,13 @@ program GVTDX_Dradar
      Vra_ret=undef
      VRT0_GVTD=undef
      VDR0_GVTD=undef
-     VRTns=undef
-     VRTnc=undef
-     VRRns=undef
-     VRRnc=undef
      Vn_0=undef
+     VRTns_2d=undef
+     VRTnc_2d=undef
+     VRRns_2d=undef
+     VRRnc_2d=undef
+     zetans_2d=undef
+     zetanc_2d=undef
 
      !-- Read the vortex center position on lon-lat
      x_tc=dble( c2r_convert( trim(adjustl(cval(3,i))) ) )
@@ -299,6 +350,8 @@ program GVTDX_Dradar
   &                    lonr(id,j), latr(id,j) )
            call ll2rt( dpoint_x*d2r, dpoint_y*d2r, lonr(id,j), latr(id,j),  &
   &                    r_tmp, thetad_t(id,j) )
+           lond(id,j)=lonr(id,j)*r2d
+           latd(id,j)=latr(id,j)*r2d
         end do
      end do
 
@@ -340,10 +393,6 @@ program GVTDX_Dradar
         zetan_rt_t(nrotmin:nrot,1:nr,1:nt)=undef
         VRT0_GVTD_rt_t(1:nr,1:nt)=undef
         VDR0_GVTD_rt_t(1:nr,1:nt)=undef
-        VRTns_rt_t(nrotmin:nrot,1:nr,1:nt)=undef
-        VRTnc_rt_t(nrotmin:nrot,1:nr,1:nt)=undef
-        VRRns_rt_t(nrotmin:nrot,1:nr,1:nt)=undef
-        VRRnc_rt_t(nrotmin:nrot,1:nr,1:nt)=undef
         Vn_0_rt_t(1:nr,1:nt)=undef
 
         !-- B. do interpolation from nr_org, nt_org to smooth_r, smooth_t = (nr,nt)
@@ -354,10 +403,10 @@ program GVTDX_Dradar
         !-- C. VD - projVs
         select case(flag_GVTDX)
         case (1)  ! GVTDX
-           call sub_2dd( Vra_rt_t(1:nr,1:nt), projVs(1:nr,1:nt), undef )
-           call sub_2dd( projVm(1:nr,1:nt), projVs(1:nr,1:nt), undef )
+           call subst_2d( Vra_rt_t(1:nr,1:nt), projVs(1:nr,1:nt), undef )
+           call subst_2d( projVm(1:nr,1:nt), projVs(1:nr,1:nt), undef )
         case (2)  ! GVTD
-           call sub_2dd( Vra_rt_t(1:nr,1:nt), projVm(1:nr,1:nt), undef )
+           call subst_2d( Vra_rt_t(1:nr,1:nt), projVm(1:nr,1:nt), undef )
         end select
 
         !-- D. determine the innermost and outermost radii for retrieval using nthres_undef
@@ -411,7 +460,9 @@ program GVTDX_Dradar
               thetaM=datan2( vmd(k), umd(k) )
               vdm=dsqrt(umd(k)**2+vmd(k)**2)*dsin(thetaM-thetad_tc)  ! VM x sin(thetaM-thetaS)
               dvm=vdm-vds
-              write(100,'(1P2E16.8)') real(i), dvm  ! Output storm-relative mean wind
+              write(out_fnum(1),'(1P2E16.8)') real(i), dvm  ! Output storm-relative mean wind
+
+              if(nr_in<nr_out)then
               call Retrieve_velocity_GVTDX( nrot, ndiv, r_t(nr_in:nr_out), theta_t,  &
   &                                         rh_t(nr_in:nr_out+1),  &
   &                                         thetad_t(nr_in:nr_out,1:nt), rdiv_t(1:nrdiv),  &
@@ -430,11 +481,15 @@ program GVTDX_Dradar
   &                                         zetan=zetan_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
   &                                         VRT0_GVTD=VRT0_GVTD_rt_t(nr_in:nr_out,1:nt),  &
   &                                         VDR0_GVTD=VDR0_GVTD_rt_t(nr_in:nr_out,1:nt),  &
-  &                                         VRTns=VRTns_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
-  &                                         VRTnc=VRTnc_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
-  &                                         VRRns=VRRns_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
-  &                                         VRRnc=VRRnc_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
-  &                                         Vn_0=Vn_0_rt_t(nr_in:nr_out,1:nt) )
+  &                                         Vn_0=Vn_0_rt_t(nr_in:nr_out,1:nt),  &
+  &                                         VRTns_r=VRTns_2d(nrotmin:nrot,nr_in:nr_out,k),  &
+  &                                         VRTnc_r=VRTnc_2d(nrotmin:nrot,nr_in:nr_out,k),  &
+  &                                         VRRns_r=VRRns_2d(nrotmin:nrot,nr_in:nr_out,k),  &
+  &                                         VRRnc_r=VRRnc_2d(nrotmin:nrot,nr_in:nr_out,k),  &
+  &                                         zetans_r=zetans_2d(nrotmin:nrot,nr_in:nr_out,k),  &
+  &                                         zetanc_r=zetanc_2d(nrotmin:nrot,nr_in:nr_out,k) )
+              end if
+
            case (2)  ! Run GVTD
               call Retrieve_velocity_GVTD( nrot, r_t(nr_in:nr_out), theta_t,  &
   &                                        thetad_t(nr_in:nr_out,1:nt),  &
@@ -446,7 +501,7 @@ program GVTDX_Dradar
   &                                        VDR0_rt_t(nr_in:nr_out,1:nt),  &
   &                                        VRTn_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
   &                                        VRRn_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
-  &                                        undef )
+  &                                        undef, flag_datagap=flag_datagap )
            case (3)  ! Run GBVTD
               thetaM=datan2( vsp, usp )
               call Retrieve_velocity_GBVTD( nrot, r_t(nr_in:nr_out), theta_t,  &
@@ -459,7 +514,7 @@ program GVTDX_Dradar
   &                                         VDR0_rt_t(nr_in:nr_out,1:nt),  &
   &                                         VRTn_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
   &                                         VRRn_rt_t(nrotmin:nrot,nr_in:nr_out,1:nt),  &
-  &                                         undef )
+  &                                         undef, flag_datagap=flag_datagap )
            end select
 
            !-- F. recover retrieved data on the rearranged radii to the original radii
@@ -481,13 +536,15 @@ program GVTDX_Dradar
   &                                   VDRm_rt_t(ndivmin:ndiv,nr_in:nr_out_skp,1:nt),  &
   &                                   VRT0_GVTD_rt_t(nr_in:nr_out_skp,1:nt),  &
   &                                   VDR0_GVTD_rt_t(nr_in:nr_out_skp,1:nt),  &
-  &                                   VRTns_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt),  &
-  &                                   VRTnc_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt),  &
-  &                                   VRRns_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt),  &
-  &                                   VRRnc_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt),  &
+  &                                   VRTns_2d(nrotmin:nrot,nr_in:nr_out_skp,k),  &
+  &                                   VRTnc_2d(nrotmin:nrot,nr_in:nr_out_skp,k),  &
+  &                                   VRRns_2d(nrotmin:nrot,nr_in:nr_out_skp,k),  &
+  &                                   VRRnc_2d(nrotmin:nrot,nr_in:nr_out_skp,k),  &
   &                                   Vn_0_rt_t(nr_in:nr_out_skp,1:nt),  &
   &                                   phin_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt),  &
-  &                                   zetan_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt) )
+  &                                   zetan_rt_t(nrotmin:nrot,nr_in:nr_out_skp,1:nt),  &
+  &                                   zetans_2d(nrotmin:nrot,nr_in:nr_out_skp,k),  &
+  &                                   zetanc_2d(nrotmin:nrot,nr_in:nr_out_skp,k) )
               nr_out=nr_out_skp
               r_t(nr_in:nr_out_skp)=r_skp_t(nr_in:nr_out_skp)
               rh_t(nr_in:nr_out_skp+1)=rh_skp_t(nr_in:nr_out_skp+1)
@@ -504,10 +561,6 @@ program GVTDX_Dradar
         VDR0(1:nr,1:nt,k)=VDR0_rt_t(1:nr,1:nt)
         VRT0_GVTD(1:nr,1:nt,k)=VRT0_GVTD_rt_t(1:nr,1:nt)
         VDR0_GVTD(1:nr,1:nt,k)=VDR0_GVTD_rt_t(1:nr,1:nt)
-        VRTns(nrotmin:nrot,1:nr,1:nt,k)=VRTns_rt_t(nrotmin:nrot,1:nr,1:nt)
-        VRTnc(nrotmin:nrot,1:nr,1:nt,k)=VRTnc_rt_t(nrotmin:nrot,1:nr,1:nt)
-        VRRns(nrotmin:nrot,1:nr,1:nt,k)=VRRns_rt_t(nrotmin:nrot,1:nr,1:nt)
-        VRRnc(nrotmin:nrot,1:nr,1:nt,k)=VRRnc_rt_t(nrotmin:nrot,1:nr,1:nt)
         Vn_0(1:nr,1:nt,k)=Vn_0_rt_t(1:nr,1:nt)
         VRTn(nrotmin:nrot,1:nr,1:nt,k)=VRTn_rt_t(nrotmin:nrot,1:nr,1:nt)
         VRRn(nrotmin:nrot,1:nr,1:nt,k)=VRRn_rt_t(nrotmin:nrot,1:nr,1:nt)
@@ -525,37 +578,77 @@ program GVTDX_Dradar
 
      !-- 5. output to binary file (float)
      irec=1
+     nval=0
      call conv_d2r_3d( VTtot(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='replace' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "VTtot "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved total tangential wind [m s-1]" )
+     
      irec=irec+ntz
      call conv_d2r_3d( VRtot(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "VRtot "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved total radial wind [m s-1]" )
+
      irec=irec+ntz
      call conv_d2r_3d( VRT0(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "VRT0 "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved axisymmetric tangential wind [m s-1]" )
+
      irec=irec+ntz
      call conv_d2r_3d( VDR0(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "VDR0 "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved axisymmetric radial wind [m s-1]" )
+
      irec=irec+ntz
      call conv_d2r_3d( Vra(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "Vra "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"input Doppler velocity [m s-1]" )
+
      irec=irec+ntz
      call conv_d2r_3d( Vra_ret(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "Vrar "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved Doppler velocity [m s-1]" )
+
      irec=irec+ntz
      call conv_d2r_3d( VRT0_GVTD(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "VRT0g "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"axisymmetric tangential wind reconstructed from GVTD [m s-1]" )
+
      irec=irec+ntz
      call conv_d2r_3d( VDR0_GVTD(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "VDR0g "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"axisymmetric radial wind reconstructed from GVTD [m s-1]" )
 
      if(nrot>0)then
         do k=1,nrot
@@ -563,41 +656,45 @@ program GVTDX_Dradar
            call conv_d2r_3d( VRTn(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
            call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+           nval=nval+1
+           if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                                     "VRT"//trim(adjustl(i2c_convert(k)))//" "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved wavenumber-"//trim(adjustl(i2c_convert(k)))  &
+  &                                     //" rotational-tangential wind [m s-1]" )
 
            irec=irec+ntz
            call conv_d2r_3d( VRRn(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
            call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
-
-           irec=irec+ntz
-           call conv_d2r_3d( VRTns(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
-           call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
-  &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
-
-           irec=irec+ntz
-           call conv_d2r_3d( VRTnc(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
-           call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
-  &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
-
-           irec=irec+ntz
-           call conv_d2r_3d( VRRns(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
-           call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
-  &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
-
-           irec=irec+ntz
-           call conv_d2r_3d( VRRnc(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
-           call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
-  &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+           nval=nval+1
+           if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                                     "VRR"//trim(adjustl(i2c_convert(k)))//" "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved wavenumber-"//trim(adjustl(i2c_convert(k)))  &
+  &                                     //" rotational-radial wind [m s-1]" )
 
            irec=irec+ntz
            call conv_d2r_3d( phin(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
            call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+           nval=nval+1
+           if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                                     "phi"//trim(adjustl(i2c_convert(k)))//" "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved wavenumber-"//trim(adjustl(i2c_convert(k)))  &
+  &                                     //" streamfunction [m2 s-1]" )
 
            irec=irec+ntz
            call conv_d2r_3d( zetan(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
            call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+           nval=nval+1
+           if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                                     "zeta"//trim(adjustl(i2c_convert(k)))//" "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved wavenumber-"//trim(adjustl(i2c_convert(k)))  &
+  &                                     //" vorticity [s-1]" )
         end do
      end if
 
@@ -607,11 +704,23 @@ program GVTDX_Dradar
            call conv_d2r_3d( VDTm(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
            call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+           nval=nval+1
+           if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                                     "VDT"//trim(adjustl(i2c_convert(k)))//" "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved wavenumber-"//trim(adjustl(i2c_convert(k)))  &
+  &                                     //" divergent-tangential wind [m s-1]" )
 
            irec=irec+ntz
            call conv_d2r_3d( VDRm(k,1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
            call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                            rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+           nval=nval+1
+           if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                                     "VDR"//trim(adjustl(i2c_convert(k)))//" "  &
+  &                                     //trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                                     //"retrieved wavenumber-"//trim(adjustl(i2c_convert(k)))  &
+  &                                     //" divergent-radial wind [m s-1]" )
         end do
      end if
 
@@ -620,6 +729,23 @@ program GVTDX_Dradar
      call conv_d2r_3d( Vn_0(1:nr,1:nt,nnz(1):nnz(2)), rval(1:nr,1:nt,nnz(1):nnz(2)) )
      call write_file_3d( trim(adjustl(output_fname)), nr, nt, ntz, irec,  &
   &                      rval(1:nr,1:nt,nnz(1):nnz(2)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2),  &
+  &                               "Vn0 "//trim(adjustl(i2c_convert(ntz)))//" 99 "  &
+  &                               //"storm-relative mean wind normal to line of sight [m s-1]" )
+!-- 2d monitor (lat/lon)
+     irec=irec+1
+     call conv_d2r_2d( latd(1:nr,1:nt), rval(1:nr,1:nt,nnz(1)) )
+     call write_file_3d( trim(adjustl(output_fname)), nr, nt, 1, irec,  &
+  &                      rval(1:nr,1:nt,nnz(1):nnz(1)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "latd 0 99 longitude [degree]" )
+     irec=irec+1
+     call conv_d2r_2d( lond(1:nr,1:nt), rval(1:nr,1:nt,nnz(1)) )
+     call write_file_3d( trim(adjustl(output_fname)), nr, nt, 1, irec,  &
+  &                      rval(1:nr,1:nt,nnz(1):nnz(1)), mode='old' )
+     nval=nval+1
+     if(i==1) call write_file_text_add( out_fnum(2), "lond 0 99 latitude [degree]" )
 
 !!-- NetCDF output
 !
@@ -627,9 +753,67 @@ program GVTDX_Dradar
 
      write(*,*) "Writing the data at "//trim(adjustl(output_fname))
 
+     !-- (5.1) output to 2d binary file (float)
+     if(out2d_flag.eqv..true.)then
+        output2d_fname=trim(adjustl(output_fname))//'.2d'
+        irec=1
+        call conv_d2r_2d( VRT0(1:nr,1,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+        call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                         rval2d(1:nr,nnz(1):nnz(2)), mode='replace' )
+        irec=irec+1
+        call conv_d2r_2d( VDR0(1:nr,1,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+        call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                         rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+        irec=irec+1
+        call conv_d2r_2d( VRT0_GVTD(1:nr,1,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+        call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                         rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+        irec=irec+1
+        call conv_d2r_2d( VDR0_GVTD(1:nr,1,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+        call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                         rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+
+        if(nrot>0)then
+           do k=1,nrot
+              irec=irec+1
+              call conv_d2r_2d( zetans_2d(k,1:nr,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+              call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                               rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+              irec=irec+1
+              call conv_d2r_2d( zetanc_2d(k,1:nr,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+              call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                               rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+              irec=irec+1
+              call conv_d2r_2d( VRTns_2d(k,1:nr,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+              call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                               rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+              irec=irec+1
+              call conv_d2r_2d( VRTnc_2d(k,1:nr,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+              call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                               rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+              irec=irec+1
+              call conv_d2r_2d( VRRns_2d(k,1:nr,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+              call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                               rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+              irec=irec+1
+              call conv_d2r_2d( VRRnc_2d(k,1:nr,nnz(1):nnz(2)), rval2d(1:nr,nnz(1):nnz(2)) )
+              call write_file_2d( trim(adjustl(output2d_fname)), nr, ntz, irec,  &
+  &                               rval2d(1:nr,nnz(1):nnz(2)), mode='old' )
+           end do
+        end if
+
+        write(*,*) "Writing the data at "//trim(adjustl(output2d_fname))
+
+     end if
+
   end do
 
-  close(unit=100)
+  call write_file_text_add( out_fnum(2), "vars "//trim(adjustl(i2c_convert(nval))))
+
+  write(*,*) "Output CTL file: GVTDX.ctl"
+
+  close(unit=out_fnum(1))
+  close(unit=out_fnum(2))
 
 !  call HistoryClose
 
